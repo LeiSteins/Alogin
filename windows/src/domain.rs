@@ -112,7 +112,7 @@ impl AccountOverview {
             && remaining >= 0.0
             && total.is_finite()
             && total > 0.0)
-            .then(|| (used / total) as f32)
+            .then_some((used / total) as f32)
     }
 }
 
