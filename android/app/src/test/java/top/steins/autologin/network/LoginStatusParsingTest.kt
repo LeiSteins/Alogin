@@ -155,7 +155,7 @@ class LoginStatusParsingTest {
     }
 
     @Test
-    fun fetchLoginStatus_returnsUnknownWithoutLgnWhenBothPortalsCannotVerifyLogin() = runTest {
+    fun fetchLoginStatus_returnsUnknownWhenAllThreePortalsCannotVerifyLogin() = runTest {
         for (unavailable in listOf(true, false)) {
             val requestedHosts = mutableListOf<String>()
             val client = clientWithInterceptor { chain ->
@@ -165,13 +165,13 @@ class LoginStatusParsingTest {
             }
 
             assertNull(fetchLoginStatus(client))
-            assertEquals(listOf("10.21.221.98", "wlgn.bjut.edu.cn"), requestedHosts)
+            assertEquals(listOf("10.21.221.98", "wlgn.bjut.edu.cn", "lgn.bjut.edu.cn"), requestedHosts)
         }
     }
 
     @Test
     fun fetchLoginStatus_usesOnlyRememberedPortalForDefiniteOnlineOrOfflineState() = runTest {
-        for (method in WifiLoginMethod.entries) {
+        for (method in listOf(WifiLoginMethod.WLGN, WifiLoginMethod.EPORTAL)) {
             for (online in listOf(true, false)) {
                 val hosts = mutableListOf<String>()
                 val client = clientWithInterceptor { chain ->
@@ -190,7 +190,7 @@ class LoginStatusParsingTest {
 
     @Test
     fun fetchLoginStatus_fallsBackAndReportsNewMethodWhenRememberedPortalIsUnavailable() = runTest {
-        for (method in WifiLoginMethod.entries) {
+        for (method in listOf(WifiLoginMethod.WLGN, WifiLoginMethod.EPORTAL)) {
             for (online in listOf(true, false)) {
                 val hosts = mutableListOf<String>()
                 val preferredHost = if (method == WifiLoginMethod.WLGN) "wlgn.bjut.edu.cn" else "10.21.221.98"
@@ -220,7 +220,7 @@ class LoginStatusParsingTest {
         }
 
         assertNull(fetchLoginStatus(client, preferredMethod = WifiLoginMethod.WLGN))
-        assertEquals(listOf("wlgn.bjut.edu.cn", "10.21.221.98"), hosts)
+        assertEquals(listOf("wlgn.bjut.edu.cn", "10.21.221.98", "lgn.bjut.edu.cn"), hosts)
     }
 
     @Test

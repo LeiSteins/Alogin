@@ -3,6 +3,9 @@ package top.steins.autologin.network
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.Protocol
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertArrayEquals
@@ -33,6 +36,29 @@ class HttpLogInterceptorTest {
                 "…(响应体超过 ${formatArgs[0]} KiB，已截断)"
 
             else -> "placeholder"
+        }
+    }
+
+    @Test
+    fun lgnLogsHideBothAddressesCredentialsAndStatusBody() {
+        val body = """dr1002({"result":1,"uid":"demo"})"""
+        val client = OkHttpClient.Builder()
+            .addInterceptor(HttpLogInterceptor(messages, logStore))
+            .addInterceptor { chain ->
+                Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1)
+                    .code(200).message("OK").body(body.toResponseBody()).build()
+            }.build()
+        val query = "user_account=testA&user_password=testB&wlan_user_ip=testC&wlan_user_ipv6=testD"
+        for (url in listOf("lgn.bjut.edu.cn/drcom/chkstatus", "lgn6.bjut.edu.cn/drcom/getipv6",
+            "lgn.bjut.edu.cn:802/eportal/portal/login?$query")) {
+            client.newCall(Request.Builder().url("https://$url").build()).execute().use {
+                assertEquals(body, it.body?.string())
+            }
+        }
+        assertEquals(3, logStore.logs.value.size)
+        for (entry in logStore.logs.value) {
+            assertFalse(entry.url.contains("test"))
+            assertFalse(entry.responseBody.contains("demo"))
         }
     }
 

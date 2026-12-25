@@ -42,12 +42,14 @@ internal fun portalStatusIpv4(body: String): String? {
     val extraction = SelfServiceParsing.findJsonObject(body)
     if (extraction !is JsonObjectExtraction.Found) return null
     return try {
-        val json = JSONObject(extraction.text)
-        PORTAL_IP_FIELDS.firstNotNullOfOrNull { field -> validPortalIpv4(json.opt(field) as? String) }
+        portalStatusIpv4(JSONObject(extraction.text))
     } catch (_: JSONException) {
         null
     }
 }
+
+internal fun portalStatusIpv4(json: JSONObject): String? =
+    PORTAL_IP_FIELDS.firstNotNullOfOrNull { field -> validPortalIpv4(json.opt(field) as? String) }
 
 private fun validPortalIpv4(value: String?): String? {
     val ip = value?.trim() ?: return null

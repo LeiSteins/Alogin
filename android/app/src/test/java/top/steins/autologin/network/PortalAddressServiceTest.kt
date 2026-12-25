@@ -193,6 +193,83 @@ class PortalAddressServiceTest {
         }
     }
 
+    private val offline = """ dr1002({"result":0,"v46ip":"192.0.2.1"}) """
+    private val online = """dr1002({"result":1,"uid":"demo"});"""
+    private val ipv6 = """dr1004({"result":1,"ip":"2001:db8::1"})"""
+
+    @Test
+    fun lgnRedirectAndUnavailableLegacyPortalsUseVerifiedStatus() = runTest {
+        val requests = mutableListOf<Request>()
+        val redirected = client { chain ->
+            requests += chain.request()
+            if (requests.size == 1) response(chain, "", 302).newBuilder()
+                .header("Location", "https://lgn.bjut.edu.cn/a79.htm?from=gateway").build()
+            else response(chain, offline)
+        }
+        val status = fetchLoginStatus(redirected)
+        assertEquals(false, status?.isLoggedIn)
+        assertEquals(WifiLoginMethod.LGN, status?.verifiedMethod)
+        assertEquals("/drcom/chkstatus", requests.last().url.encodedPath)
+        val unavailable = client { chain ->
+            if (chain.request().url.host != "lgn.bjut.edu.cn") throw IOException()
+            response(chain, offline)
+        }
+        assertEquals(WifiLoginMethod.LGN, fetchLoginStatus(unavailable)?.verifiedMethod)
+        for (bad in listOf("", """dr1004({"result":0})""", """dr1002({"result":false})""")) {
+            assertEquals(LoginRecheckResult.Unknown, checkLgn(client { response(it, bad) }))
+        }
+    }
+
+    @Test
+    fun lgnVerifiesBothAddressesAndChecksStatusAfterOneSubmission() = runTest {
+        for (verification in listOf(online, offline)) {
+            val requests = mutableListOf<Request>()
+            val replies = listOf(offline, ipv6, offline, ipv6, """dr1005({"result":1});""", verification)
+            val client = client { chain ->
+                requests += chain.request()
+                response(chain, replies[requests.lastIndex])
+            }
+            val result = login(strings, client, "demo", "example", WifiLoginMethod.LGN) { true }
+            assertEquals(verification == online, result == LoginResult.Success)
+            assertEquals(6, requests.size)
+            assertTrue(requests.all { it.url.isHttps })
+            assertEquals("lgn6.bjut.edu.cn", requests[1].url.host)
+            val url = requests[4].url
+            assertEquals("lgn.bjut.edu.cn", url.host)
+            assertEquals(802, url.port)
+            assertEquals("72737b79", url.queryParameter("user_account"))
+            assertEquals("736e777b667a73", url.queryParameter("user_password"))
+            assertEquals(SelfServiceParsing.xorEncode("192.0.2.1"), url.queryParameter("wlan_user_ip"))
+            assertEquals(SelfServiceParsing.xorEncode("2001:db8::1"), url.queryParameter("wlan_user_ipv6"))
+            assertEquals(listOf("6c7e3b7578", "zh"), url.queryParameterValues("lang"))
+            assertEquals("/drcom/chkstatus", requests.last().url.encodedPath)
+        }
+    }
+
+    @Test
+    fun lgnStopsOnChangedNetworkOrInvalidAddressAndNeverReplaysPasswords() = runTest {
+        for (replies in listOf(
+            listOf(online),
+            listOf(offline, "dr1004({})"),
+            listOf(offline, ipv6, offline, """dr1004({"result":1,"ip":"2001:db8::2"})"""),
+            listOf(offline, ipv6, offline, ipv6),
+            listOf(offline, ipv6, offline, ipv6, """dr1005({"result":0,"msg":"ldap auth error"})""")
+        )) {
+            val requests = mutableListOf<Request>()
+            val client = client { chain ->
+                requests += chain.request()
+                response(chain, replies[requests.lastIndex])
+            }
+            val result = login(strings, client, "demo", "example", WifiLoginMethod.LGN) {
+                replies.last() != ipv6 || requests.size < 4
+            }
+            if (replies.first() == online) assertEquals(LoginResult.AlreadyOnline, result)
+            else assertTrue(result is LoginResult.NetworkError || result is LoginResult.Failure)
+            assertEquals(replies.size, requests.size)
+            assertEquals(if (replies.size == 5) 1 else 0, requests.count { it.url.port == 802 })
+        }
+    }
+
     private fun client(block: (Interceptor.Chain) -> Response): OkHttpClient = OkHttpClient.Builder()
         .followRedirects(false)
         .addInterceptor(Interceptor(block))

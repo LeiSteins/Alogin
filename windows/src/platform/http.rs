@@ -12,6 +12,7 @@ pub enum Host {
     Eportal,
     Wlgn,
     Lgn,
+    Lgn6,
     SelfService,
 }
 
@@ -20,6 +21,7 @@ impl Host {
         match self {
             Self::Eportal => "10.21.221.98",
             Self::Wlgn => "wlgn.bjut.edu.cn",
+            Self::Lgn6 => "lgn6.bjut.edu.cn",
             Self::Lgn => "lgn.bjut.edu.cn",
             Self::SelfService => "jfself.bjut.edu.cn",
         }
@@ -143,6 +145,8 @@ impl Http {
                 0,
             )
         })?;
+        let lgn_request =
+            host == Host::Lgn6 || host == Host::Lgn && (api || path.starts_with("/drcom/"));
         let path = Zeroizing::new(wide(path));
         let request = Handle::new(unsafe {
             WinHttpOpenRequest(
@@ -170,7 +174,7 @@ impl Http {
             WINHTTP_AUTOLOGON_SECURITY_LEVEL_HIGH,
         )?;
         // Fixed campus hosts only. Preserve hostname, expiry and usage validation.
-        if host.secure() {
+        if host.secure() && host != Host::Lgn6 {
             set_option(
                 &request,
                 WINHTTP_OPTION_SECURITY_FLAGS,
@@ -180,8 +184,14 @@ impl Http {
         let headers = wide(&format!(
             "Accept: */*\r\nCache-Control: no-cache\r\nReferer: {}://{}{}\r\n",
             if host.secure() { "https" } else { "http" },
-            host.name(),
-            if host == Host::SelfService {
+            if host == Host::Lgn6 {
+                Host::Lgn.name()
+            } else {
+                host.name()
+            },
+            if lgn_request {
+                "/a79.htm"
+            } else if host == Host::SelfService {
                 "/Self/"
             } else {
                 "/"
@@ -302,6 +312,7 @@ fn safe_path(path: &str) -> &'static str {
         "/" => "/",
         "/a79.htm" => "/a79.htm",
         "/drcom/chkstatus" => "/drcom/chkstatus",
+        "/drcom/getipv6" => "/drcom/getipv6",
         "/drcom/login" => "/drcom/login",
         "/eportal/portal/page/loadConfig" => "/eportal/portal/page/loadConfig",
         "/eportal/portal/online_list" => "/eportal/portal/online_list",

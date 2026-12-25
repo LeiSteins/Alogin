@@ -6,6 +6,7 @@ use std::{net::Ipv4Addr, sync::LazyLock};
 #[serde(rename_all = "snake_case")]
 pub enum Portal {
     Wlgn,
+    Lgn,
     Eportal,
 }
 
@@ -275,6 +276,13 @@ pub fn encode(value: &str) -> String {
         }
     }
     encoded
+}
+
+pub fn xor(value: &str) -> String {
+    value
+        .encode_utf16()
+        .map(|ch| format!("{:02x}", ch ^ 0x16))
+        .collect()
 }
 
 pub fn query(params: &[(&str, &str)]) -> String {

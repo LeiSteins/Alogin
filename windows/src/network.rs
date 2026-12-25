@@ -1,3 +1,5 @@
+mod lgn;
+
 use crate::{
     domain::*,
     platform::{
@@ -48,6 +50,12 @@ fn status_with(
     network: &Network,
     preferred: Option<Portal>,
 ) -> LoginStatus {
+    if preferred == Some(Portal::Lgn) {
+        let status = lgn::status(client);
+        if status.online != Online::Unknown {
+            return status;
+        }
+    }
     let methods = match preferred {
         Some(Portal::Wlgn) => [Portal::Wlgn, Portal::Eportal],
         _ => [Portal::Eportal, Portal::Wlgn],
@@ -58,6 +66,7 @@ fn status_with(
         let host = match portal {
             Portal::Eportal => Host::Eportal,
             Portal::Wlgn => Host::Wlgn,
+            Portal::Lgn => Host::Lgn,
         };
         let Ok(response) = client.get(
             host,
@@ -70,6 +79,13 @@ fn status_with(
         ) else {
             continue;
         };
+        if (300..400).contains(&response.status) && lgn::login_page(&response.location) {
+            return if preferred == Some(Portal::Lgn) {
+                LoginStatus::unknown()
+            } else {
+                lgn::status(client)
+            };
+        }
         let online = if (300..400).contains(&response.status) && points_to_lgn(&response.location) {
             Online::Yes
         } else if response.success() {
@@ -96,6 +112,9 @@ fn status_with(
         if online == Online::No && offline_portal.is_none() {
             offline_portal = Some(portal);
         }
+    }
+    if preferred != Some(Portal::Lgn) && offline_portal.is_none() && !unresolved {
+        return lgn::status(client);
     }
     match offline_portal.filter(|_| !unresolved) {
         Some(portal) => LoginStatus {
@@ -180,25 +199,51 @@ fn dynamic_status_inner(
     }
 }
 
-fn detect(client: &impl Transport) -> Result<Portal, String> {
-    let response = client.get(Host::Eportal, false, "/")?;
+fn detect_fallback(client: &impl Transport) -> Option<Portal> {
+    if let Ok(response) = client.get(Host::Wlgn, false, "/a79.htm")
+        && response.success()
+    {
+        let page = response.text();
+        match page_state(&page) {
+            Online::Yes => return None,
+            Online::No => return Some(Portal::Wlgn),
+            Online::Unknown if is_dynamic(&page) => return Some(Portal::Wlgn),
+            _ => (),
+        }
+    }
+    Some(Portal::Lgn)
+}
+
+// None means the fallback page already confirmed an online session.
+fn detect(client: &impl Transport) -> Result<Option<Portal>, String> {
+    let Ok(response) = client.get(Host::Eportal, false, "/") else {
+        return Ok(detect_fallback(client));
+    };
+    if (300..400).contains(&response.status) && lgn::login_page(&response.location) {
+        return Ok(Some(Portal::Lgn));
+    }
     if (300..400).contains(&response.status) {
-        return Ok(
+        return Ok(Some(
             if response.location.to_ascii_lowercase().contains("eportal") {
                 Portal::Eportal
             } else {
                 Portal::Wlgn
             },
-        );
+        ));
+    }
+    if response.status >= 400 {
+        return Ok(detect_fallback(client));
     }
     if !response.success() {
         return Err(strings::detection_error(response.status));
     }
-    Ok(if response.text().to_ascii_lowercase().contains("wlgn") {
-        Portal::Wlgn
-    } else {
-        Portal::Eportal
-    })
+    Ok(Some(
+        if response.text().to_ascii_lowercase().contains("wlgn") {
+            Portal::Wlgn
+        } else {
+            Portal::Eportal
+        },
+    ))
 }
 
 fn login_with(
@@ -210,12 +255,16 @@ fn login_with(
 ) -> Result<LoginResult, String> {
     require_current(current)?;
     let portal = match preferred {
-        Some(portal) => portal,
+        Some(portal) => Some(portal),
         None => detect(client)?,
     };
     // Discovery and IP lookup must belong to the same physical network snapshot.
     require_current(current)?;
+    let Some(portal) = portal else {
+        return Ok(LoginResult::AlreadyOnline);
+    };
     let path = match portal {
+        Portal::Lgn => return lgn::login(client, username, password, current),
         Portal::Wlgn => Zeroizing::new(format!(
             "/drcom/login?{}",
             query(&[
@@ -321,7 +370,10 @@ fn portal_page_ipv4(page: &str) -> Option<String> {
 
 fn portal_status_ipv4(body: &str) -> Option<String> {
     // The kernel result can be 0 even when RADIUS reports online; only read IP fields here.
-    let status = jsonp(body)?;
+    status_ipv4(&jsonp(body)?)
+}
+
+fn status_ipv4(status: &serde_json::Value) -> Option<String> {
     ["v46ip", "ss5", "v4ip"].into_iter().find_map(|field| {
         let ip = status[field].as_str()?.trim();
         usable_ipv4(ip).then(|| ip.to_owned())
@@ -395,6 +447,144 @@ mod tests {
         })
     }
 
+    const OFFLINE: &str = r#" dr1002({"result":0,"v46ip":"192.0.2.1"}) "#;
+    const ONLINE: &str = r#"dr1002({"result":1,"uid":"demo"});"#;
+    const V6: &str = r#"dr1004({"result":1,"ip":"2001:db8::1"})"#;
+
+    #[test]
+    #[ignore = "requires a live campus network; only queries status"]
+    fn live_lgn_status() {
+        let client = Http::new().unwrap();
+        assert_ne!(lgn::status(&client).online, Online::Unknown);
+    }
+
+    #[test]
+    fn lgn_login_discovery_checks_legacy_fallback_before_lgn() {
+        let client = fake(vec![
+            response(503, ""),
+            response(503, ""),
+            response(200, ONLINE),
+        ]);
+        assert_eq!(
+            login_with(&client, "demo", "example", None, &|| true),
+            Ok(LoginResult::AlreadyOnline)
+        );
+        assert_eq!(
+            client
+                .requests
+                .borrow()
+                .iter()
+                .map(|r| r.0)
+                .collect::<Vec<_>>(),
+            [Host::Eportal, Host::Wlgn, Host::Lgn]
+        );
+    }
+
+    #[test]
+    fn lgn_verifies_redirect_and_legacy_fallback_without_guessing_online() {
+        let mut redirect = response(302, "").unwrap();
+        redirect.location = "https://lgn.bjut.edu.cn/a79.htm?from=gateway".into();
+        let client = fake(vec![Ok(redirect), response(200, OFFLINE)]);
+        let state = status_with(&client, &Network::default(), None);
+        assert_eq!(state.online, Online::No);
+        assert_eq!(state.verified_portal, Some(Portal::Lgn));
+        let client = fake(vec![
+            response(503, ""),
+            Err("timeout".into()),
+            response(200, ONLINE),
+        ]);
+        assert_eq!(
+            status_with(&client, &Network::default(), None).online,
+            Online::Yes
+        );
+        assert_eq!(client.requests.borrow()[2].0, Host::Lgn);
+        for bad in [r#"dr1002({"result":false})"#, r#"dr1004({"result":0})"#, ""] {
+            assert_eq!(
+                lgn::status(&fake(vec![response(200, bad)])),
+                LoginStatus::unknown()
+            );
+        }
+    }
+
+    #[test]
+    fn lgn_submits_once_and_requires_online_confirmation() {
+        for (reply, expected) in [
+            (ONLINE, LoginResult::Success),
+            (OFFLINE, LoginResult::Unknown),
+        ] {
+            let client = fake(vec![
+                response(200, OFFLINE),
+                response(200, V6),
+                response(200, OFFLINE),
+                response(200, V6),
+                response(200, r#"dr1005({"result":1});"#),
+                response(200, reply),
+            ]);
+            assert_eq!(
+                login_with(&client, "demo", "example", Some(Portal::Lgn), &|| true),
+                Ok(expected)
+            );
+            let requests = client.requests.borrow();
+            assert_eq!(requests.len(), 6);
+            assert_eq!(requests[1].0, Host::Lgn6);
+            let (host, api, path) = &requests[4];
+            assert_eq!((*host, *api), (Host::Lgn, true));
+            assert!(path.contains("user_account=72737b79&user_password=736e777b667a73&"));
+            assert!(path.contains(&format!(
+                "wlan_user_ip={}&wlan_user_ipv6={}&",
+                xor("192.0.2.1"),
+                xor("2001:db8::1")
+            )));
+            assert!(path.ends_with("&lang=zh"));
+            assert_eq!(path.matches("&lang=").count(), 2);
+        }
+    }
+
+    #[test]
+    fn lgn_never_submits_on_changed_addresses_invalid_ipv6_or_online_state() {
+        for replies in [
+            vec![ONLINE],
+            vec![OFFLINE, "dr1004({})"],
+            vec![
+                OFFLINE,
+                V6,
+                OFFLINE,
+                r#"dr1004({"result":1,"ip":"2001:db8::2"})"#,
+            ],
+        ] {
+            let client = fake(replies.into_iter().map(|s| response(200, s)).collect());
+            let result = login_with(&client, "demo", "example", Some(Portal::Lgn), &|| true);
+            assert!(result.is_err() || result == Ok(LoginResult::AlreadyOnline));
+            assert!(client.requests.borrow().iter().all(|r| !r.1));
+        }
+        let client = fake(vec![
+            response(200, OFFLINE),
+            response(200, V6),
+            response(200, OFFLINE),
+            response(200, V6),
+        ]);
+        assert_eq!(
+            login_with(&client, "demo", "example", Some(Portal::Lgn), &|| client
+                .requests
+                .borrow()
+                .len()
+                < 4),
+            Err(strings::NETWORK_CHANGED.into())
+        );
+        let client = fake(vec![
+            response(200, OFFLINE),
+            response(200, V6),
+            response(200, OFFLINE),
+            response(200, V6),
+            response(200, r#"dr1005({"result":0,"msg":"ldap auth error"})"#),
+        ]);
+        assert!(
+            login_with(&client, "demo", "example", Some(Portal::Lgn), &|| true)
+                .unwrap()
+                .invalid_credentials()
+        );
+    }
+
     #[test]
     fn preferred_portal_stops_after_a_confirmed_state() {
         for (portal, host, path) in [
@@ -459,7 +649,11 @@ mod tests {
             status_with(&client, &Network::default(), None),
             LoginStatus::unknown()
         );
-        let client = fake(vec![response(200, "unknown"), response(200, "unknown")]);
+        let client = fake(vec![
+            response(200, "unknown"),
+            response(200, "unknown"),
+            response(200, "unknown"),
+        ]);
         assert_eq!(
             status_with(&client, &Network::default(), Some(Portal::Wlgn)),
             LoginStatus::unknown()

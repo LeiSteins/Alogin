@@ -39,15 +39,17 @@ class HttpLogInterceptor(
         val timestamp = System.currentTimeMillis()
 
         // 日志采集绝不能改变实际发出的请求或业务侧读取到的响应。
-        val sensitiveSelfService = originalRequest.url.encodedPath.startsWith("/Self/service/")
-        val requestBodyString = if (sensitiveSelfService && originalRequest.body != null) {
+        val sensitiveBody = originalRequest.url.encodedPath.startsWith("/Self/service/") ||
+            originalRequest.url.host in setOf("lgn.bjut.edu.cn", "lgn6.bjut.edu.cn") &&
+            originalRequest.url.encodedPath in setOf("/drcom/chkstatus", "/drcom/getipv6", "/eportal/portal/login")
+        val requestBodyString = if (sensitiveBody && originalRequest.body != null) {
             messages.get(R.string.log_sensitive_body_omitted)
         } else captureRequestBody(originalRequest)
         val loggedUrl = redactSensitiveQueryParams(originalRequest.url)
 
         return try {
             val response = chain.proceed(originalRequest)
-            val responseBodyString = if (sensitiveSelfService) {
+            val responseBodyString = if (sensitiveBody) {
                 messages.get(R.string.log_sensitive_body_omitted)
             } else captureResponseBody(response)
 
@@ -171,6 +173,8 @@ class HttpLogInterceptor(
             "user_account",
             "user_password",
             "wlan_user_ip",
+            "wlan_user_ipv6",
+            "wlan_user_mac",
             "mac",
             "macaddress",
             "ajaxcsrftoken",

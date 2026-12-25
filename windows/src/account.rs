@@ -1,6 +1,6 @@
 //! Account lookup and device operations scoped to a verified identity and network.
 use crate::{
-    domain::{AccountDevice, AccountInfo, AccountOverview, Network, page_variable, query},
+    domain::{AccountDevice, AccountInfo, AccountOverview, Network, page_variable, query, xor},
     platform::http::{Host, Http, Response},
     strings,
 };
@@ -369,12 +369,6 @@ fn number(value: &Value, allow_negative: bool) -> Option<f64> {
 }
 fn account_key(account: &str) -> &str {
     account.split('@').next().unwrap_or_default().trim()
-}
-fn xor(value: &str) -> String {
-    value
-        .encode_utf16()
-        .map(|ch| format!("{:02x}", ch ^ 0x16))
-        .collect()
 }
 fn sso_path(username: &str, ip: &str) -> String {
     format!(
